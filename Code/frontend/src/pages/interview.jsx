@@ -283,13 +283,23 @@ export default function InterviewPage() {
   );
 
   useEffect(() => {
-    // Only monitor tab switching during an active interview session
+    // Only monitor real tab/window hide during an active interview session.
+    // Do NOT use window.blur alone — camera/mic permission dialogs, browser
+    // chrome clicks, and focus shifts fire blur without the user switching tabs.
     if (!sessionId || questions.length === 0 || report || isViolated) {
       return;
     }
 
+    // Grace period: allow getUserMedia prompts / first paint without flagging
+    let armed = false;
+    const armTimer = setTimeout(() => {
+      armed = true;
+    }, 12000);
+
     const onVisibilityChange = () => {
-      if (document.hidden || document.visibilityState === 'hidden') {
+      if (!armed) return;
+      // document.hidden is the reliable signal for leaving the tab/window
+      if (document.visibilityState === 'hidden' || document.hidden) {
         handleViolation(
           'TAB_SWITCHING',
           'Candidate switched tabs during the live proctored interview. Cheating violation.'
@@ -297,21 +307,11 @@ export default function InterviewPage() {
       }
     };
 
-    const onWindowBlur = () => {
-      if (document.hidden || !document.hasFocus()) {
-        handleViolation(
-          'TAB_SWITCHING',
-          'Candidate switched away from the active interview window. Cheating violation.'
-        );
-      }
-    };
-
     document.addEventListener('visibilitychange', onVisibilityChange);
-    window.addEventListener('blur', onWindowBlur);
 
     return () => {
+      clearTimeout(armTimer);
       document.removeEventListener('visibilitychange', onVisibilityChange);
-      window.removeEventListener('blur', onWindowBlur);
     };
   }, [sessionId, questions.length, report, isViolated, handleViolation]);
 

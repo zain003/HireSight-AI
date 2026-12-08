@@ -47,9 +47,15 @@ class Settings(BaseSettings):
     GROK_MODEL: str = "grok-2-latest"
     GROK_API_BASE: str = "https://api.x.ai/v1"
     
-    # CORS
+    # CORS — set CORS_ORIGINS to your live frontend URL(s) in production
     CORS_ORIGINS: str = "http://localhost:3000,http://localhost:3001,http://127.0.0.1:3000,http://127.0.0.1:3001"
+    # Empty / unset in production so only explicit CORS_ORIGINS apply
     CORS_ORIGIN_REGEX: Optional[str] = r"^http://(localhost|127\.0\.0\.1):\d+$"
+
+    # Offline STT / data paths (overridden in Docker)
+    VOSK_MODEL_PATH: Optional[str] = "./models/vosk-model-small-en-us-0.15"
+    ONET_ROLE_SKILLS_PATH: Optional[str] = "./data/onet_role_skills.json"
+    CSBENCH_QUESTION_BANK_PATH: Optional[str] = "./data/csbench_question_bank.jsonl"
     
     # OCR
     TESSERACT_PATH: Optional[str] = None

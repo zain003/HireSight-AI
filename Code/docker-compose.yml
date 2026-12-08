@@ -1,7 +1,11 @@
+# Local full-stack / optional all-in-one VM deploy.
+# For production split deploy (recommended):
+#   - Backend only:  cd backend && docker compose up --build -d
+#   - Frontend:      Vercel (see frontend/DEPLOY.md and root DEPLOY.md)
+
 version: '3.8'
 
 services:
-  # MongoDB Database
   mongodb:
     image: mongo:7.0
     container_name: hiresight_mongodb
@@ -22,46 +26,21 @@ services:
     networks:
       - hiresight-network
 
-  # Mongo Express (Web UI)
-  mongo-express:
-    image: mongo-express:1.0.2
-    container_name: hiresight_mongo_express
-    ports:
-      - "8081:8081"
-    environment:
-      ME_CONFIG_MONGODB_ADMINUSERNAME: interview_user
-      ME_CONFIG_MONGODB_ADMINPASSWORD: interview_pass
-      ME_CONFIG_MONGODB_SERVER: mongodb
-      ME_CONFIG_MONGODB_URL: mongodb://mongodb:27017
-      ME_CONFIG_BASICAUTH: "false"
-    depends_on:
-      mongodb:
-        condition: service_healthy
-    restart: unless-stopped
-    networks:
-      - hiresight-network
-
-  # Backend API (FastAPI)
   backend:
     build: ./backend
     container_name: hiresight_backend
     ports:
       - "8000:8000"
+    env_file:
+      - ./backend/.env
     environment:
-      - MONGODB_URL=mongodb://interview_user:interview_pass@mongodb:27017/interview_platform?authSource=admin
-      - SECRET_KEY=your-secret-key-change-in-production-use-openssl-rand-hex-32
-      - ALGORITHM=HS256
-      - ACCESS_TOKEN_EXPIRE_MINUTES=30
+      - MONGODB_URL=${MONGODB_URL:-mongodb://interview_user:interview_pass@mongodb:27017/interview_platform?authSource=admin}
       - UPLOAD_DIR=/app/uploads
-      - MAX_FILE_SIZE=10485760
-      - NER_MODEL=yashpwr/resume-ner-bert-v2
       - VOSK_MODEL_PATH=/app/models/vosk-model-small-en-us-0.15
       - ONET_ROLE_SKILLS_PATH=/app/data/onet_role_skills.json
       - CSBENCH_QUESTION_BANK_PATH=/app/data/csbench_question_bank.jsonl
-      - CORS_ORIGINS=http://localhost:3000,http://frontend:3000
     volumes:
       - ./backend/uploads:/app/uploads
-      - ./backend/app:/app/app
       - ./backend/data:/app/data
       - ./backend/models:/app/models
     depends_on:
@@ -71,14 +50,13 @@ services:
     networks:
       - hiresight-network
 
-  # Frontend (Next.js)
   frontend:
     build: ./frontend
     container_name: hiresight_frontend
     ports:
       - "3000:3000"
     environment:
-      - NEXT_PUBLIC_API_URL=http://localhost:8000
+      - NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL:-http://localhost:8000}
     depends_on:
       - backend
     restart: unless-stopped

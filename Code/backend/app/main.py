@@ -37,7 +37,9 @@ app = FastAPI(
 
 # CORS middleware
 cors_origins = [origin.strip() for origin in settings.CORS_ORIGINS.split(",") if origin.strip()]
-cors_origin_regex = settings.CORS_ORIGIN_REGEX
+# Empty string from .env must become None (Starlette rejects blank regex)
+_raw_cors_regex = (settings.CORS_ORIGIN_REGEX or "").strip()
+cors_origin_regex = _raw_cors_regex or None
 
 print(f"[CORS] Origins configured: {cors_origins}")
 print(f"[CORS] Origin Regex: {cors_origin_regex}")

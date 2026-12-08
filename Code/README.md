@@ -18,7 +18,20 @@ An intelligent interview platform that automatically evaluates candidates across
 
 ---
 
-## 🚀 Quick Start
+## 🌐 Production Deploy (Oracle + Vercel)
+
+Split deploy — each folder is self-contained:
+
+| Folder | Host | Guide |
+|---|---|---|
+| `backend/` | Oracle VM (Docker + `.env`) | [`backend/DEPLOY.md`](backend/DEPLOY.md) |
+| `frontend/` | Vercel (env vars in dashboard) | [`frontend/DEPLOY.md`](frontend/DEPLOY.md) |
+
+Full wiring (CORS + `NEXT_PUBLIC_API_URL`): **[`DEPLOY.md`](DEPLOY.md)**
+
+---
+
+## 🚀 Quick Start (local)
 
 ### Prerequisites
 - Python 3.9+

@@ -41,16 +41,20 @@ function frontendRoot() {
   return canonicalizeWinPath(raw)
 }
 
+const API_URL = (process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000').replace(/\/$/, '')
+
 const nextConfig = {
   reactStrictMode: true,
   env: {
-    NEXT_PUBLIC_API_URL: process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000',
+    NEXT_PUBLIC_API_URL: API_URL,
   },
+  // Dev/proxy helper only. Browser API calls use NEXT_PUBLIC_API_URL via axios (api.js).
+  // On Vercel, keep rewrites pointed at the live backend so any leftover `/api/*` fetches work.
   async rewrites() {
     return [
       {
         source: '/api/:path*',
-        destination: 'http://127.0.0.1:8000/:path*',
+        destination: `${API_URL}/:path*`,
       },
     ]
   },

@@ -5,6 +5,7 @@
 import { useState, useEffect } from 'react';
 import JobCandidatesList from './JobCandidatesList';
 import RecruiterReportViewer from '../Interview/RecruiterReportViewer';
+import api from '../../services/api';
 
 export default function AdminJobDashboard() {
   const [jobs, setJobs] = useState([]);
@@ -21,18 +22,8 @@ export default function AdminJobDashboard() {
   const fetchJobs = async () => {
     try {
       setLoading(true);
-      const token = localStorage.getItem('adminToken');
-      const response = await fetch('/api/admin/job-posts', {
-        headers: {
-          'Authorization': `Bearer ${token}`,
-        },
-      });
-
-      if (!response.ok) {
-        throw new Error('Failed to fetch jobs');
-      }
-
-      const data = await response.json();
+      // Uses NEXT_PUBLIC_API_URL (works on Vercel + local)
+      const { data } = await api.get('/auth/admin/job-posts');
       setJobs(data);
     } catch (error) {
       console.error('Error fetching jobs:', error);
@@ -49,27 +40,15 @@ export default function AdminJobDashboard() {
   const handleViewReport = async (sessionId) => {
     try {
       setLoading(true);
-      const token = localStorage.getItem('adminToken');
-      const response = await fetch(
-        `/api/admin/job-posts/${selectedJob.id}/candidates/${sessionId}/report`,
-        {
-          headers: {
-            'Authorization': `Bearer ${token}`,
-          },
-        }
+      const { data } = await api.get(
+        `/auth/admin/job-posts/${selectedJob.id}/candidates/${sessionId}/report`
       );
-
-      if (!response.ok) {
-        throw new Error('Failed to fetch report');
-      }
-
-      const data = await response.json();
       setReportData(data);
       setSelectedSession(sessionId);
       setView('report');
     } catch (error) {
       console.error('Error fetching report:', error);
-      alert('Failed to load report: ' + error.message);
+      alert('Failed to load report: ' + (error.response?.data?.detail || error.message));
     } finally {
       setLoading(false);
     }

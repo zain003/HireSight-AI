@@ -1,0 +1,31 @@
+# Standalone backend deploy (Oracle / any Linux VM)
+# Usage:
+#   1. cp .env.example .env   # fill Mongo + API keys + CORS
+#   2. docker compose up --build -d
+#   3. Open http://YOUR_PUBLIC_IP:8000/docs
+
+services:
+  backend:
+    build: .
+    container_name: hiresight_backend
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      # Ensure in-container paths match mounted volumes
+      UPLOAD_DIR: /app/uploads
+      VOSK_MODEL_PATH: /app/models/vosk-model-small-en-us-0.15
+      ONET_ROLE_SKILLS_PATH: /app/data/onet_role_skills.json
+      CSBENCH_QUESTION_BANK_PATH: /app/data/csbench_question_bank.jsonl
+    volumes:
+      - ./uploads:/app/uploads
+      - ./models:/app/models
+      - ./data:/app/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s

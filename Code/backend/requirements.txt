@@ -36,7 +36,7 @@ pdf2image==1.17.0
 # NLP
 spacy==3.7.2
 nltk==3.8.1
-mediapipe==0.10.14
+mediapipe==0.10.18
 librosa==0.10.2.post1
 soundfile==0.12.1
 

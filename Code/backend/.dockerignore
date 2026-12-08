@@ -1,63 +1,48 @@
-# Python
+# Python envs / caches
+.venv/
+venv/
+venv_py314_backup/
 __pycache__/
 *.py[cod]
 *$py.class
-*.so
 .Python
-env/
-venv/
-ENV/
-build/
-develop-eggs/
-dist/
-downloads/
-eggs/
-.eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
+.pytest_cache/
+.coverage
+htmlcov/
 *.egg-info/
-.installed.cfg
-*.egg
 
-# IDE
-.vscode/
-.idea/
-*.swp
-*.swo
-*~
-
-# Environment
+# Secrets & local state (inject via .env at runtime)
 .env
 .env.local
+.env.*.local
+uploads/*
+!uploads/.gitkeep
 
-# Uploads
-uploads/
+# Heavy / optional local artifacts (mount models volume instead)
+# Keep models out of image; mount ./models on the host
+models/vosk-*/
+*.zip
+*.tar.gz
 
-# Database
-*.db
-*.sqlite
-
-# Logs
-*.log
+# Dev / IDE / docs / tests (not needed to run API)
+.vscode/
+.idea/
+.git/
+.gitignore
+*.md
+docs/
+tests/
+test_cases/
+test_*.py
+*_test.py
+.pytest_cache/
+QUICK_START_ENHANCED.md
+TESTING_CHECKLIST.md
+package-lock.json
+start_backend.bat
+start_backend.ps1
+scripts/
 
 # OS
 .DS_Store
 Thumbs.db
-
-# Git
-.git/
-.gitignore
-
-# Documentation
-*.md
-docs/
-
-# Tests
-tests/
-.pytest_cache/
-.coverage
-htmlcov/
