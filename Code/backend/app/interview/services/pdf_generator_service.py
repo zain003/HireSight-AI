@@ -1,26 +1,23 @@
 """
 PDF Recruiter Report Generator Service for HireSIGHT.
 
-Generates publication-grade, multi-page PDF recruiter reports and structured JSON exports
-incorporating candidate overview, 5-dimensional explainable scores, tailored feedback,
-observable multimodal physical metrics, coding benchmarks, and question-by-question rubric comparisons.
+Generates a hard 1-page HR decision sheet with 5-dimension bar chart, green/red
+signals, coding & multimodal metrics, and lethal integrity breach banner.
 """
 
 from __future__ import annotations
 
 import io
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
+from reportlab.graphics.shapes import Drawing, Rect, String
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
-from reportlab.lib.units import inch
 from reportlab.pdfgen import canvas
 from reportlab.platypus import (
-    HRFlowable,
     KeepTogether,
-    PageBreak,
     Paragraph,
     SimpleDocTemplate,
     Spacer,
@@ -29,54 +26,65 @@ from reportlab.platypus import (
 )
 
 from app.interview.domain.interview_models import (
-    AnswerEvaluation,
     ObservableCVMetrics,
     ObservableVocalMetrics,
 )
 from app.interview.domain.scoring_models import (
     CandidateFitStatus,
     FiveDimensionScores,
-    ScoringWeights,
     TailoredFeedback,
 )
-from app.interview.models import InterviewSession
 from app.interview.schemas import RecruiterReportExportPayload
-from app.interview.services.feedback_generator import generate_tailored_feedback
-from app.interview.services.recruiter_report import calculate_five_dimension_scores
+
+if TYPE_CHECKING:
+    from app.interview.models import InterviewSession
 
 
-# ── Color Palette Standard ──────────────────────────────────────────────────
-PRIMARY_DARK = colors.HexColor("#0f172a")    # Slate 900
-BRAND_INDIGO = colors.HexColor("#4f46e5")    # Indigo 600
-BRAND_VIOLET = colors.HexColor("#7c3aed")    # Violet 600
-TEXT_DARK = colors.HexColor("#1e293b")       # Slate 800
-TEXT_MUTED = colors.HexColor("#64748b")      # Slate 500
-BORDER_COLOR = colors.HexColor("#cbd5e1")    # Slate 300
-BORDER_LIGHT = colors.HexColor("#e2e8f0")    # Slate 200
-BG_LIGHT = colors.HexColor("#f8fafc")        # Slate 50
-BG_CARD = colors.HexColor("#f1f5f9")         # Slate 100
-BG_HEADER = colors.HexColor("#1e293b")       # Slate 800
+# ── Color Palette ───────────────────────────────────────────────────────────
+PRIMARY_DARK = colors.HexColor("#0f172a")
+BRAND_INDIGO = colors.HexColor("#4f46e5")
+TEXT_DARK = colors.HexColor("#1e293b")
+TEXT_MUTED = colors.HexColor("#64748b")
+BORDER_COLOR = colors.HexColor("#cbd5e1")
+BORDER_LIGHT = colors.HexColor("#e2e8f0")
+BG_LIGHT = colors.HexColor("#f8fafc")
+BG_CARD = colors.HexColor("#f1f5f9")
 
-# Fit Status Colors
-COLOR_STRONG_FIT = colors.HexColor("#059669")   # Emerald 600
-BG_STRONG_FIT = colors.HexColor("#ecfdf5")      # Emerald 50
-COLOR_POTENTIAL_FIT = colors.HexColor("#d97706") # Amber 600
-BG_POTENTIAL_FIT = colors.HexColor("#fffbeb")   # Amber 50
-COLOR_NEEDS_GROWTH = colors.HexColor("#ea580c")  # Orange 600
-BG_NEEDS_GROWTH = colors.HexColor("#fff7ed")    # Orange 50
-COLOR_NOT_A_FIT = colors.HexColor("#dc2626")    # Red 600
-BG_NOT_A_FIT = colors.HexColor("#fef2f2")       # Red 50
+COLOR_STRONG_FIT = colors.HexColor("#059669")
+BG_STRONG_FIT = colors.HexColor("#ecfdf5")
+COLOR_POTENTIAL_FIT = colors.HexColor("#d97706")
+BG_POTENTIAL_FIT = colors.HexColor("#fffbeb")
+COLOR_NEEDS_GROWTH = colors.HexColor("#ea580c")
+BG_NEEDS_GROWTH = colors.HexColor("#fff7ed")
+COLOR_NOT_A_FIT = colors.HexColor("#dc2626")
+BG_NOT_A_FIT = colors.HexColor("#fef2f2")
+COLOR_BREACH = colors.HexColor("#991b1b")
+BG_BREACH = colors.HexColor("#fee2e2")
+
+# ADR-001 display weights for HR chart (sum = 1.0)
+PDF_WEIGHTS: Dict[str, float] = {
+    "technical_knowledge": 0.35,
+    "coding_ability": 0.20,
+    "role_fit": 0.15,
+    "communication": 0.15,
+    "behavioral_indicators": 0.15,
+}
+
+BAR_COLORS = {
+    "technical_knowledge": colors.HexColor("#4f46e5"),
+    "coding_ability": colors.HexColor("#0891b2"),
+    "role_fit": colors.HexColor("#7c3aed"),
+    "communication": colors.HexColor("#059669"),
+    "behavioral_indicators": colors.HexColor("#d97706"),
+}
 
 
 class NumberedCanvas(canvas.Canvas):
-    """
-    Two-pass canvas for dynamic total page count calculation,
-    running headers, and confidentiality footers.
-    """
+    """Single-page decorations: confidential footer + page stamp."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self._saved_page_states = []
+        self._saved_page_states: List[dict] = []
 
     def showPage(self):
         self._saved_page_states.append(dict(self.__dict__))
@@ -92,154 +100,80 @@ class NumberedCanvas(canvas.Canvas):
 
     def draw_page_decorations(self, page_count: int):
         self.saveState()
-        self.setFont("Helvetica", 7.5)
+        self.setFont("Helvetica", 7)
         self.setFillColor(TEXT_MUTED)
-
-        # Running Header (on pages after page 1, if any)
-        if self._pageNumber > 1:
-            self.drawString(24, 768, "HireSIGHT AI — Candidate Assessment & Recruiter Dossier")
-            self.setStrokeColor(BORDER_LIGHT)
-            self.setLineWidth(0.5)
-            self.line(24, 762, 588, 762)
-
-        # Running Footer (on all pages)
         self.setStrokeColor(BORDER_LIGHT)
         self.setLineWidth(0.5)
         self.line(24, 24, 588, 24)
-        self.drawString(24, 14, "CONFIDENTIAL — HireSIGHT AI Candidate Assessment • 100% Explainable Physical & Rubric Signals")
-        page_str = f"Page {self._pageNumber} of {page_count}"
-        self.drawRightString(588, 14, page_str)
-
+        self.drawString(
+            24,
+            14,
+            "CONFIDENTIAL — HireSIGHT AI • 1-Page HR Decision Sheet • Explainable Scores",
+        )
+        self.drawRightString(588, 14, f"Page {self._pageNumber} of {page_count}")
         self.restoreState()
 
 
-
 class PDFReportGenerator:
-    """
-    High-performance publication-grade PDF generator for candidate recruiter reports.
-    """
+    """Hard 1-page HR recruiter PDF generator."""
 
     def __init__(self):
         self._init_styles()
 
     def _init_styles(self):
-        """Initialize custom typographic hierarchy for the report."""
         self.base_styles = getSampleStyleSheet()
-
-        self.style_brand = ParagraphStyle(
-            "BrandTitle",
+        self.style_sec = ParagraphStyle(
+            "HrSec",
             parent=self.base_styles["Normal"],
             fontName="Helvetica-Bold",
-            fontSize=18,
-            leading=22,
-            textColor=PRIMARY_DARK,
-        )
-
-        self.style_subtitle = ParagraphStyle(
-            "ReportSubtitle",
-            parent=self.base_styles["Normal"],
-            fontName="Helvetica",
-            fontSize=9,
-            leading=12,
-            textColor=TEXT_MUTED,
-        )
-
-        self.style_section_heading = ParagraphStyle(
-            "SectionHeading",
-            parent=self.base_styles["Normal"],
-            fontName="Helvetica-Bold",
-            fontSize=12,
-            leading=16,
-            textColor=PRIMARY_DARK,
-            spaceBefore=12,
-            spaceAfter=6,
-        )
-
-        self.style_subsection_heading = ParagraphStyle(
-            "SubSectionHeading",
-            parent=self.base_styles["Normal"],
-            fontName="Helvetica-Bold",
-            fontSize=10,
-            leading=14,
-            textColor=TEXT_DARK,
-            spaceBefore=8,
-            spaceAfter=4,
-        )
-
-        self.style_body = ParagraphStyle(
-            "BodyStandard",
-            parent=self.base_styles["Normal"],
-            fontName="Helvetica",
-            fontSize=8.5,
-            leading=11.5,
-            textColor=TEXT_DARK,
-        )
-
-        self.style_body_bold = ParagraphStyle(
-            "BodyBold",
-            parent=self.base_styles["Normal"],
-            fontName="Helvetica-Bold",
-            fontSize=8.5,
-            leading=11.5,
-            textColor=TEXT_DARK,
-        )
-
-        self.style_body_muted = ParagraphStyle(
-            "BodyMuted",
-            parent=self.base_styles["Normal"],
-            fontName="Helvetica",
             fontSize=8,
-            leading=11,
-            textColor=TEXT_MUTED,
-        )
-
-        self.style_table_header = ParagraphStyle(
-            "TableHeader",
-            parent=self.base_styles["Normal"],
-            fontName="Helvetica-Bold",
-            fontSize=8.5,
-            leading=11,
-            textColor=colors.white,
-        )
-
-        self.style_badge = ParagraphStyle(
-            "StatusBadge",
-            parent=self.base_styles["Normal"],
-            fontName="Helvetica-Bold",
-            fontSize=9,
-            leading=12,
-            alignment=1,  # Center
-        )
-
-        self.style_code = ParagraphStyle(
-            "CodeBlock",
-            parent=self.base_styles["Normal"],
-            fontName="Courier",
-            fontSize=7.5,
             leading=10,
             textColor=PRIMARY_DARK,
+            spaceBefore=0,
+            spaceAfter=2,
         )
-
-        self.style_hero_score = ParagraphStyle(
-            "HeroScore",
+        self.style_body = ParagraphStyle(
+            "HrBody",
+            parent=self.base_styles["Normal"],
+            fontName="Helvetica",
+            fontSize=7,
+            leading=9,
+            textColor=TEXT_DARK,
+        )
+        self.style_body_bold = ParagraphStyle(
+            "HrBodyBold",
             parent=self.base_styles["Normal"],
             fontName="Helvetica-Bold",
-            fontSize=22,
-            leading=26,
-            textColor=BRAND_INDIGO,
-            alignment=1,
+            fontSize=7,
+            leading=9,
+            textColor=TEXT_DARK,
+        )
+        self.style_muted = ParagraphStyle(
+            "HrMuted",
+            parent=self.base_styles["Normal"],
+            fontName="Helvetica",
+            fontSize=6.5,
+            leading=8.5,
+            textColor=TEXT_MUTED,
+        )
+        self.style_th = ParagraphStyle(
+            "HrTH",
+            parent=self.base_styles["Normal"],
+            fontName="Helvetica-Bold",
+            fontSize=7,
+            leading=9,
+            textColor=colors.white,
         )
 
     def build_export_payload(
         self,
-        session: InterviewSession,
+        session: "InterviewSession",
         user: Optional[Any] = None,
         profile: Optional[Any] = None,
     ) -> RecruiterReportExportPayload:
-        """
-        Extract and assemble canonical RecruiterReportExportPayload from an InterviewSession document.
-        """
-        # 1. 5-Dimensional Scores
+        """Assemble RecruiterReportExportPayload from an InterviewSession."""
+        from app.interview.services.recruiter_report import calculate_five_dimension_scores
+
         if session.recruiter_report and session.recruiter_report.get("five_dimension_scores"):
             try:
                 scores = FiveDimensionScores(**session.recruiter_report["five_dimension_scores"])
@@ -260,53 +194,45 @@ class PDFReportGenerator:
                 cv_metrics=session.behavioral_metrics,
             )
 
-        # 2. Tailored Feedback
+        # Zero / blacklist overlay when session was integrity-cancelled
+        is_violated = bool(getattr(session, "is_violated", False))
+        if is_violated or (
+            session.recruiter_report
+            and session.recruiter_report.get("violation_detected")
+        ):
+            scores = FiveDimensionScores(
+                technical_knowledge_score=0.0,
+                coding_ability_score=0.0,
+                role_fit_score=0.0,
+                communication_score=0.0,
+                behavioral_indicators_score=0.0,
+                overall_composite_score=0.0,
+                fit_status=CandidateFitStatus.NOT_A_FIT,
+                scoring_formula_audit={
+                    "status": "CANCELLED_CHEATING",
+                    "note": "Scores zeroed due to integrity violation.",
+                    **(scores.scoring_formula_audit or {}),
+                },
+            )
+
         if session.recruiter_report and session.recruiter_report.get("tailored_feedback"):
             try:
                 feedback = TailoredFeedback(**session.recruiter_report["tailored_feedback"])
             except Exception:
-                from app.interview.domain.role_taxonomy import (
-                    StandardRole,
-                    get_role_competency_matrix,
-                    parse_standard_role,
-                )
-                role_comps = get_role_competency_matrix(parse_standard_role(session.job_role))
-                feedback = generate_tailored_feedback(
-                    evaluations=session.evaluations,
-                    coding_evaluation=session.coding_results[0] if session.coding_results else None,
-                    role_competencies=role_comps,
-                    vocal_metrics=session.vocal_metrics,
-                    cv_metrics=session.behavioral_metrics,
-                )
+                feedback = self._fallback_feedback(session)
         else:
-            from app.interview.domain.role_taxonomy import (
-                StandardRole,
-                get_role_competency_matrix,
-                parse_standard_role,
-            )
-            role_comps = get_role_competency_matrix(parse_standard_role(session.job_role))
-            feedback = generate_tailored_feedback(
-                evaluations=session.evaluations,
-                coding_evaluation=session.coding_results[0] if session.coding_results else None,
-                role_competencies=role_comps,
-                vocal_metrics=session.vocal_metrics,
-                cv_metrics=session.behavioral_metrics,
-            )
+            feedback = self._fallback_feedback(session)
 
-        # 3. Questions Summary
         questions_summary = []
         eval_map = {getattr(e, "question_index", idx): e for idx, e in enumerate(session.evaluations)}
-
         for idx, q in enumerate(session.questions):
             q_idx = q.get("question_index", idx)
             ev = eval_map.get(q_idx)
-
             rubric_dict = q.get("rubric", {})
             if hasattr(rubric_dict, "model_dump"):
                 rubric_dict = rubric_dict.model_dump()
             elif not isinstance(rubric_dict, dict):
                 rubric_dict = {}
-
             questions_summary.append({
                 "question_index": q_idx,
                 "question_text": q.get("question_text", ""),
@@ -325,7 +251,6 @@ class PDFReportGenerator:
                 "evaluator_notes": getattr(ev, "evaluator_notes", "") if ev else "",
             })
 
-        # 4. Coding Summary
         coding_summary = None
         if session.coding_results:
             c_res = session.coding_results[0] if len(session.coding_results) == 1 else session.coding_results[-1]
@@ -347,9 +272,13 @@ class PDFReportGenerator:
                 coding_summary = c_res.model_dump()
                 coding_summary["skipped"] = False
 
-        # 5. Multimodal Physical CV & Vocal Metrics
-        cv_summary = self._aggregate_cv_metrics(session.behavioral_metrics)
-        vocal_summary = self._aggregate_vocal_metrics(session.vocal_metrics)
+        rr = session.recruiter_report if isinstance(session.recruiter_report, dict) else {}
+        violation_detected = bool(
+            getattr(session, "is_violated", False) or rr.get("violation_detected")
+        )
+        hiring_rec = rr.get("hiring_recommendation")
+        if violation_detected and not hiring_rec:
+            hiring_rec = "Blacklisted (Cheating)"
 
         return RecruiterReportExportPayload(
             session_id=session.session_id,
@@ -359,12 +288,32 @@ class PDFReportGenerator:
             feedback=feedback,
             questions_summary=questions_summary,
             coding_summary=coding_summary,
-            cv_summary=cv_summary,
-            vocal_summary=vocal_summary,
+            cv_summary=self._aggregate_cv_metrics(session.behavioral_metrics),
+            vocal_summary=self._aggregate_vocal_metrics(session.vocal_metrics),
+            violation_detected=violation_detected,
+            violation_type=getattr(session, "violation_type", None) or rr.get("violation_type"),
+            violation_reason=getattr(session, "violation_reason", None) or rr.get("violation_reason"),
+            hiring_recommendation=hiring_rec,
+            session_status=str(getattr(session, "status", "") or ""),
+        )
+
+    def _fallback_feedback(self, session: "InterviewSession") -> TailoredFeedback:
+        from app.interview.domain.role_taxonomy import (
+            get_role_competency_matrix,
+            parse_standard_role,
+        )
+        from app.interview.services.feedback_generator import generate_tailored_feedback
+
+        role_comps = get_role_competency_matrix(parse_standard_role(session.job_role))
+        return generate_tailored_feedback(
+            evaluations=session.evaluations,
+            coding_evaluation=session.coding_results[0] if session.coding_results else None,
+            role_competencies=role_comps,
+            vocal_metrics=session.vocal_metrics,
+            cv_metrics=session.behavioral_metrics,
         )
 
     def _aggregate_cv_metrics(self, behavioral_metrics: List[Any]) -> ObservableCVMetrics:
-        """Aggregate behavioral computer vision metrics into canonical ObservableCVMetrics."""
         if not behavioral_metrics:
             return ObservableCVMetrics(
                 gaze_stability_ratio=0.0,
@@ -385,7 +334,6 @@ class PDFReportGenerator:
                     or details.get("gaze_stability_ratio")
                     or m.get("gaze_stability_ratio")
                     or m.get("eye_contact_score")
-                    or m.get("eye_contact")
                     or 0.0
                 ))
                 heads.append(float(
@@ -393,7 +341,6 @@ class PDFReportGenerator:
                     or details.get("head_pose_variance")
                     or m.get("head_pose_variance")
                     or m.get("head_stability_score")
-                    or m.get("head_stability")
                     or 0.0
                 ))
                 dynamics.append(float(
@@ -401,7 +348,6 @@ class PDFReportGenerator:
                     or details.get("facial_movement_dynamics")
                     or m.get("facial_movement_dynamics")
                     or m.get("facial_engagement_score")
-                    or m.get("engagement")
                     or 0.0
                 ))
                 presences.append(float(
@@ -409,7 +355,6 @@ class PDFReportGenerator:
                     or details.get("frame_presence_ratio")
                     or m.get("frame_presence_ratio")
                     or m.get("attention_span_score")
-                    or m.get("attention_span")
                     or 0.0
                 ))
                 blinks.append(float(
@@ -456,7 +401,6 @@ class PDFReportGenerator:
         )
 
     def _aggregate_vocal_metrics(self, vocal_metrics: List[Any]) -> ObservableVocalMetrics:
-        """Aggregate vocal acoustic metrics into canonical ObservableVocalMetrics."""
         if not vocal_metrics:
             return ObservableVocalMetrics(
                 speaking_rate_wpm=140.0,
@@ -500,44 +444,39 @@ class PDFReportGenerator:
             acoustic_flags=list(dict.fromkeys(flags)),
         )
 
+    # ── PDF generation ──────────────────────────────────────────────────────
+
     def generate_pdf(self, payload: RecruiterReportExportPayload) -> bytes:
-        """
-        Compile RecruiterReportExportPayload into a publication-grade, strictly 1-page
-        executive recruiter dossier driven by high-density tables, metrics, and hiring verdict.
-        """
+        """Compile a hard 1-page HR decision sheet PDF."""
         buffer = io.BytesIO()
         doc = SimpleDocTemplate(
             buffer,
             pagesize=letter,
-            leftMargin=24,
-            rightMargin=24,
-            topMargin=18,
-            bottomMargin=26,
+            leftMargin=22,
+            rightMargin=22,
+            topMargin=14,
+            bottomMargin=28,
         )
 
-        story = []
-
-        # 1. Header Banner & Executive Identity
+        story: List[Any] = []
         story.extend(self._build_header_section(payload))
-        story.append(Spacer(1, 3))
+        story.append(Spacer(1, 8))
 
-        # 2. 5-Dimensional Core Scoring Matrix
-        story.extend(self._build_scoring_breakdown_section(payload))
-        story.append(Spacer(1, 3))
+        breach = self._build_breach_banner(payload)
+        if breach:
+            story.extend(breach)
+            story.append(Spacer(1, 6))
 
-        # 3. Green Flags vs. Red Flags Comparative Table
+        story.extend(self._build_chart_and_status_row(payload))
+        story.append(Spacer(1, 5))
         story.extend(self._build_flags_section(payload))
-        story.append(Spacer(1, 3))
-
-        # 4. Proctoring & System Integrity Violations
-        story.extend(self._build_proctoring_violations_section(payload))
-        story.append(Spacer(1, 3))
-
-        # 5. Sandboxed Coding & Multimodal Benchmarks
-        story.extend(self._build_benchmarks_section(payload))
-        story.append(Spacer(1, 3))
-
-        # 6. Overall Executive Verdict & Actionable Next Steps
+        story.append(Spacer(1, 5))
+        story.extend(self._build_metrics_row(payload))
+        story.append(Spacer(1, 5))
+        story.extend(self._build_question_snapshot(payload))
+        story.append(Spacer(1, 5))
+        story.extend(self._build_hr_checklist(payload))
+        story.append(Spacer(1, 5))
         story.extend(self._build_verdict_section(payload))
 
         doc.build(story, canvasmaker=NumberedCanvas)
@@ -545,366 +484,631 @@ class PDFReportGenerator:
         buffer.close()
         return pdf_bytes
 
-    def _get_fit_colors(self, fit_status: CandidateFitStatus) -> tuple[colors.HexColor, colors.HexColor]:
-        """Return text and background colors corresponding to candidate fit status."""
-        if fit_status == CandidateFitStatus.STRONG_FIT:
+    def _display_fit_label(self, payload: RecruiterReportExportPayload) -> str:
+        if payload.violation_detected or (
+            payload.hiring_recommendation
+            and "blacklist" in payload.hiring_recommendation.lower()
+        ):
+            return "Blacklisted (Cheating)"
+        return payload.scores.fit_status.value
+
+    def _get_fit_colors(self, payload: RecruiterReportExportPayload) -> Tuple[Any, Any]:
+        if payload.violation_detected:
+            return COLOR_BREACH, BG_BREACH
+        fit = payload.scores.fit_status
+        if fit == CandidateFitStatus.STRONG_FIT:
             return COLOR_STRONG_FIT, BG_STRONG_FIT
-        elif fit_status == CandidateFitStatus.POTENTIAL_FIT:
+        if fit == CandidateFitStatus.POTENTIAL_FIT:
             return COLOR_POTENTIAL_FIT, BG_POTENTIAL_FIT
-        elif fit_status == CandidateFitStatus.NEEDS_GROWTH:
+        if fit == CandidateFitStatus.NEEDS_GROWTH:
             return COLOR_NEEDS_GROWTH, BG_NEEDS_GROWTH
-        else:
-            return COLOR_NOT_A_FIT, BG_NOT_A_FIT
+        return COLOR_NOT_A_FIT, BG_NOT_A_FIT
+
+    def _hr_action(self, payload: RecruiterReportExportPayload) -> str:
+        if payload.violation_detected:
+            return "DO NOT SCHEDULE — Reject / Blacklisted"
+        fit = payload.scores.fit_status
+        if fit == CandidateFitStatus.STRONG_FIT:
+            return "SCHEDULE — Advance to next interview"
+        if fit == CandidateFitStatus.POTENTIAL_FIT:
+            return "SCHEDULE WITH NOTES — Secondary review"
+        if fit == CandidateFitStatus.NEEDS_GROWTH:
+            return "HOLD — Growth path / junior track only"
+        return "DO NOT SCHEDULE — Not a fit"
 
     def _build_header_section(self, payload: RecruiterReportExportPayload) -> List[Any]:
-        """Generate top executive branding banner and candidate dossier identity."""
         score_val = payload.scores.overall_composite_score
-        fit_status = payload.scores.fit_status
-        text_col, bg_col = self._get_fit_colors(fit_status)
+        fit_label = self._display_fit_label(payload)
+        text_col, bg_col = self._get_fit_colors(payload)
 
-        header_title = Paragraph(
-            "<b>HireSIGHT AI</b> — Candidate Recruiter Dossier",
-            ParagraphStyle("HBrand", parent=self.base_styles["Normal"], fontName="Helvetica-Bold", fontSize=14, leading=16, textColor=BRAND_INDIGO),
+        brand = Paragraph(
+            "<b>HireSIGHT</b> — HR Decision Sheet"
+            " &nbsp;&nbsp;<font size='7' color='#4f46e5'><b>CONFIDENTIAL HR</b></font>",
+            ParagraphStyle(
+                "HBrand",
+                parent=self.base_styles["Normal"],
+                fontName="Helvetica-Bold",
+                fontSize=12,
+                leading=14,
+                textColor=BRAND_INDIGO,
+            ),
         )
-
-        badge_para = Paragraph(
-            f"<font size='13'><b>{score_val:.1f}</b></font> <font size='8' color='#64748b'>/ 100</font><br/>"
-            f"<font color='{text_col.hexval()}'><b>{fit_status.value.upper()}</b></font>",
-            ParagraphStyle("HBadge", parent=self.base_styles["Normal"], fontName="Helvetica-Bold", fontSize=9, leading=11, alignment=1),
+        meta = Paragraph(
+            f"<b>{payload.candidate_name}</b> &nbsp;|&nbsp; "
+            f"<b>Role:</b> {payload.target_role} &nbsp;|&nbsp; "
+            f"<b>Date:</b> {datetime.utcnow().strftime('%Y-%m-%d')} &nbsp;|&nbsp; "
+            f"<b>Session:</b> {payload.session_id[:20]}",
+            self.style_muted,
         )
-
-        sub_text = (
-            f"<b>Candidate:</b> {payload.candidate_name} &nbsp;|&nbsp; "
-            f"<b>Target Role:</b> {payload.target_role} &nbsp;|&nbsp; "
-            f"<b>Session ID:</b> {payload.session_id[:16]}... &nbsp;|&nbsp; "
-            f"<b>Date:</b> {datetime.utcnow().strftime('%Y-%m-%d')}"
-        )
-        meta_para = Paragraph(
-            sub_text,
-            ParagraphStyle("HMeta", parent=self.base_styles["Normal"], fontName="Helvetica", fontSize=7.5, leading=9.5, textColor=TEXT_MUTED),
-        )
-        conf_tag = Paragraph(
-            "CONFIDENTIAL HR REPORT",
-            ParagraphStyle("HConf", parent=self.base_styles["Normal"], fontName="Helvetica-Bold", fontSize=7.5, leading=9.5, alignment=1, textColor=BRAND_INDIGO),
-        )
-
-        t_header = Table([[header_title, badge_para], [meta_para, conf_tag]], colWidths=[430, 134])
-        t_header.setStyle(TableStyle([
+        left = Table([[brand], [meta]], colWidths=[400])
+        left.setStyle(TableStyle([
             ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-            ("ALIGN", (1, 0), (1, -1), "CENTER"),
-            ("TOPPADDING", (0, 0), (-1, -1), 1),
+            ("TOPPADDING", (0, 0), (-1, -1), 0),
             ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
             ("LEFTPADDING", (0, 0), (-1, -1), 0),
             ("RIGHTPADDING", (0, 0), (-1, -1), 0),
         ]))
 
-        return [
-            t_header,
-            Spacer(1, 2),
-            HRFlowable(width="100%", thickness=1, color=BRAND_INDIGO, spaceAfter=3),
-        ]
+        # Two stacked rows inside the badge: score on top, fit label below.
+        # Auto row heights + padding keep long labels fully inside the border.
+        score_para = Paragraph(
+            f"<font size='16'><b>{score_val:.0f}</b></font>"
+            f"<font size='8' color='#64748b'> / 100</font>",
+            ParagraphStyle(
+                "HBadgeScore",
+                parent=self.base_styles["Normal"],
+                fontName="Helvetica-Bold",
+                fontSize=12,
+                leading=16,
+                alignment=1,
+            ),
+        )
+        fit_display = fit_label.upper()
+        # Prefer a short 2-line form for long blacklist label
+        if "BLACKLISTED" in fit_display:
+            fit_html = (
+                f"<font color='{text_col.hexval()}'><b>BLACKLISTED</b></font><br/>"
+                f"<font color='{text_col.hexval()}' size='6'><b>(CHEATING)</b></font>"
+            )
+            fit_size, fit_leading = 7, 9
+        else:
+            fit_html = f"<font color='{text_col.hexval()}'><b>{fit_display}</b></font>"
+            fit_size, fit_leading = 7, 9
 
-    def _build_scoring_breakdown_section(self, payload: RecruiterReportExportPayload) -> List[Any]:
-        """Generate explainable 5-dimensional scoring audit table."""
-        scores = payload.scores
-        score_val = scores.overall_composite_score
-        fit_status = scores.fit_status.value
-
-        style_sec = ParagraphStyle("Sec1", parent=self.base_styles["Normal"], fontName="Helvetica-Bold", fontSize=8.5, leading=10.5, textColor=PRIMARY_DARK, spaceBefore=0, spaceAfter=2)
-        style_th = ParagraphStyle("TH1", parent=self.base_styles["Normal"], fontName="Helvetica-Bold", fontSize=7.5, leading=9.5, textColor=colors.white)
-        style_c = ParagraphStyle("C1", parent=self.base_styles["Normal"], fontName="Helvetica", fontSize=7, leading=9, textColor=TEXT_DARK)
-        style_cb = ParagraphStyle("CB1", parent=self.base_styles["Normal"], fontName="Helvetica-Bold", fontSize=7, leading=9, textColor=TEXT_DARK)
-        style_cm = ParagraphStyle("CM1", parent=self.base_styles["Normal"], fontName="Helvetica", fontSize=6.5, leading=8.5, textColor=TEXT_MUTED)
-        style_cg = ParagraphStyle("CG1", parent=self.base_styles["Normal"], fontName="Helvetica-Bold", fontSize=7, leading=9, textColor=COLOR_STRONG_FIT)
-        style_cr = ParagraphStyle("CR1", parent=self.base_styles["Normal"], fontName="Helvetica-Bold", fontSize=7, leading=9, textColor=COLOR_NOT_A_FIT)
-
-        sc_data = [
-            [
-                Paragraph("<b>Evaluation Dimension</b>", style_th),
-                Paragraph("<b>Weight</b>", style_th),
-                Paragraph("<b>Raw Score</b>", style_th),
-                Paragraph("<b>Contribution</b>", style_th),
-                Paragraph("<b>Audit Basis & Measurement Protocol</b>", style_th),
-            ],
-            [
-                Paragraph("<b>Technical Knowledge</b>", style_cb),
-                Paragraph("45%", style_c),
-                Paragraph(f"<b>{scores.technical_knowledge_score:.1f}</b> / 100", style_c),
-                Paragraph(f"<b>{scores.technical_knowledge_score * 0.45:.2f}</b> pts", style_cg),
-                Paragraph("Evaluated across technical prompts (30% relevance, 40% depth, 30% accuracy)", style_cm),
-            ],
-            [
-                Paragraph("<b>Coding Ability</b>", style_cb),
-                Paragraph("25%", style_c),
-                Paragraph(f"<b>{scores.coding_ability_score:.1f}</b> / 100", style_c),
-                Paragraph(f"<b>{scores.coding_ability_score * 0.25:.2f}</b> pts", style_cg if scores.coding_ability_score >= 70 else style_c),
-                Paragraph("Sandboxed test runs with execution timeout and memory buffer limits", style_cm),
-            ],
-            [
-                Paragraph("<b>Communication Skills</b>", style_cb),
-                Paragraph("15%", style_c),
-                Paragraph(f"<b>{scores.communication_score:.1f}</b> / 100", style_c),
-                Paragraph(f"<b>{scores.communication_score * 0.15:.2f}</b> pts", style_cg),
-                Paragraph("Verbal response articulation & acoustic cadence (rate & pauses)", style_cm),
-            ],
-            [
-                Paragraph("<b>Behavioral Indicators</b>", style_cb),
-                Paragraph("15%", style_c),
-                Paragraph(f"<b>{scores.behavioral_indicators_score:.1f}</b> / 100", style_c),
-                Paragraph(f"<b>{scores.behavioral_indicators_score * 0.15:.2f}</b> pts", style_cg if scores.behavioral_indicators_score > 0 else style_cr),
-                Paragraph("MediaPipe gaze stability, head pose variance & frame presence ratio", style_cm),
-            ],
-            [
-                Paragraph("<b>Composite Total</b>", style_cb),
-                Paragraph("<b>100%</b>", style_cb),
-                Paragraph(f"<b>{score_val:.1f}</b> / 100", style_cb),
-                Paragraph(f"<b>{score_val:.2f} pts</b>", ParagraphStyle("HeroT", parent=style_cb, textColor=BRAND_INDIGO)),
-                Paragraph(f"<b>Hiring Recommendation: {fit_status.upper()}</b>", style_cb),
-            ],
-        ]
-
-        t_scores = Table(sc_data, colWidths=[110, 42, 68, 70, 274])
-        t_scores.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, 0), PRIMARY_DARK),
-            ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#e0e7ff")),
-            ("BOX", (0, 0), (-1, -1), 0.75, BORDER_COLOR),
-            ("INNERGRID", (0, 0), (-1, -1), 0.5, BORDER_LIGHT),
+        fit_para = Paragraph(
+            fit_html,
+            ParagraphStyle(
+                "HBadgeFit",
+                parent=self.base_styles["Normal"],
+                fontName="Helvetica-Bold",
+                fontSize=fit_size,
+                leading=fit_leading,
+                alignment=1,
+            ),
+        )
+        badge_cell = Table([[score_para], [fit_para]], colWidths=[152])
+        badge_cell.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, -1), bg_col),
+            ("BOX", (0, 0), (-1, -1), 1.0, text_col),
             ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-            ("TOPPADDING", (0, 0), (-1, -1), 2.2),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 2.2),
-            ("LEFTPADDING", (0, 0), (-1, -1), 5),
-            ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+            ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+            ("TOPPADDING", (0, 0), (0, 0), 6),
+            ("BOTTOMPADDING", (0, 0), (0, 0), 2),
+            ("TOPPADDING", (0, 1), (0, 1), 2),
+            ("BOTTOMPADDING", (0, 1), (0, 1), 7),
+            ("LEFTPADDING", (0, 0), (-1, -1), 8),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 8),
         ]))
 
+        t = Table([[left, badge_cell]], colWidths=[402, 162])
+        t.setStyle(TableStyle([
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 0),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+            ("TOPPADDING", (0, 0), (-1, -1), 0),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+        ]))
+        return [t]
+
+    def _build_breach_banner(self, payload: RecruiterReportExportPayload) -> List[Any]:
+        if not payload.violation_detected:
+            return []
+        vtype = payload.violation_type or "TAB_SWITCHING"
+        reason = payload.violation_reason or (
+            "Candidate switched tabs during the live proctored interview. Cheating violation."
+        )
+        style = ParagraphStyle(
+            "Breach",
+            parent=self.base_styles["Normal"],
+            fontName="Helvetica-Bold",
+            fontSize=8,
+            leading=10,
+            textColor=COLOR_BREACH,
+        )
+        body = Paragraph(
+            f"<b>LETHAL INTEGRITY BREACH — {vtype}</b><br/>"
+            f"<font name='Helvetica' size='7'>{reason}</font><br/>"
+            f"<font name='Helvetica' size='7'>Session CANCELLED • Scores zeroed • Candidate BLACKLISTED • Do not schedule.</font>",
+            style,
+        )
+        t = Table([[body]], colWidths=[564])
+        t.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, -1), BG_BREACH),
+            ("BOX", (0, 0), (-1, -1), 1.5, COLOR_BREACH),
+            ("TOPPADDING", (0, 0), (-1, -1), 6),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+            ("LEFTPADDING", (0, 0), (-1, -1), 8),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+        ]))
+        return [t]
+
+    def _score_bar_chart(self, payload: RecruiterReportExportPayload) -> Drawing:
+        """Horizontal 5-dimension bar chart (ADR weights)."""
+        scores = payload.scores
+        rows = [
+            ("Tech Knowledge", "technical_knowledge", scores.technical_knowledge_score, PDF_WEIGHTS["technical_knowledge"]),
+            ("Coding Ability", "coding_ability", scores.coding_ability_score, PDF_WEIGHTS["coding_ability"]),
+            ("Role Fit", "role_fit", float(scores.role_fit_score or 0.0), PDF_WEIGHTS["role_fit"]),
+            ("Communication", "communication", scores.communication_score, PDF_WEIGHTS["communication"]),
+            ("Behavioral", "behavioral_indicators", scores.behavioral_indicators_score, PDF_WEIGHTS["behavioral_indicators"]),
+        ]
+
+        width, height = 340, 118
+        d = Drawing(width, height)
+        left, bar_max, row_h = 88, 200, 20
+        base_y = height - 18
+
+        d.add(String(0, height - 10, "5-Dimension Scores (ADR weights)", fontName="Helvetica-Bold", fontSize=7, fillColor=PRIMARY_DARK))
+
+        for i, (label, key, raw, weight) in enumerate(rows):
+            y = base_y - i * row_h - 6
+            d.add(String(0, y + 3, f"{label} {int(weight*100)}%", fontName="Helvetica", fontSize=6.5, fillColor=TEXT_DARK))
+            d.add(Rect(left, y, bar_max, 10, fillColor=BORDER_LIGHT, strokeColor=None))
+            fill_w = max(0.0, min(100.0, float(raw))) / 100.0 * bar_max
+            if fill_w > 0:
+                d.add(Rect(left, y, fill_w, 10, fillColor=BAR_COLORS[key], strokeColor=None))
+            contrib = raw * weight
+            d.add(String(
+                left + bar_max + 6,
+                y + 2,
+                f"{raw:.0f}  (+{contrib:.1f})",
+                fontName="Helvetica",
+                fontSize=6.5,
+                fillColor=TEXT_DARK,
+            ))
+        return d
+
+    def _status_chips_drawing(self, payload: RecruiterReportExportPayload) -> Drawing:
+        cv = payload.cv_summary
+        vocal = payload.vocal_summary
+        width, height = 210, 118
+        d = Drawing(width, height)
+        d.add(String(0, height - 10, "Integrity / CV / Vocal", fontName="Helvetica-Bold", fontSize=7, fillColor=PRIMARY_DARK))
+
+        def chip(y: float, label: str, status: str, ok: bool, warn: bool = False) -> None:
+            if payload.violation_detected and label.startswith("Integrity"):
+                fill, stroke = BG_BREACH, COLOR_BREACH
+            elif ok:
+                fill, stroke = BG_STRONG_FIT, COLOR_STRONG_FIT
+            elif warn:
+                fill, stroke = BG_POTENTIAL_FIT, COLOR_POTENTIAL_FIT
+            else:
+                fill, stroke = BG_NOT_A_FIT, COLOR_NOT_A_FIT
+            d.add(Rect(0, y, width - 4, 18, fillColor=fill, strokeColor=stroke, strokeWidth=0.6))
+            d.add(String(6, y + 5, f"{label}: {status}", fontName="Helvetica-Bold", fontSize=6.5, fillColor=stroke))
+
+        integrity_ok = not payload.violation_detected
+        chip(
+            88,
+            "Integrity",
+            "BREACH" if payload.violation_detected else "PASS",
+            integrity_ok,
+        )
+        gaze_ok = cv.gaze_stability_ratio >= 60
+        gaze_warn = 40 <= cv.gaze_stability_ratio < 60
+        chip(66, "Gaze", f"{cv.gaze_stability_ratio:.0f}%", gaze_ok, gaze_warn)
+        presence_ok = cv.frame_presence_ratio >= 50
+        presence_warn = 30 <= cv.frame_presence_ratio < 50
+        chip(44, "Presence", f"{cv.frame_presence_ratio:.0f}%", presence_ok, presence_warn)
+        clarity_ok = vocal.speech_clarity_score >= 70
+        clarity_warn = 50 <= vocal.speech_clarity_score < 70
+        chip(22, "Vocal clarity", f"{vocal.speech_clarity_score:.0f}", clarity_ok, clarity_warn)
+        wpm_ok = 110 <= vocal.speaking_rate_wpm <= 180
+        chip(0, "Speech rate", f"{vocal.speaking_rate_wpm:.0f} WPM", wpm_ok, not wpm_ok)
+        return d
+
+    def _build_chart_and_status_row(self, payload: RecruiterReportExportPayload) -> List[Any]:
+        chart = self._score_bar_chart(payload)
+        chips = self._status_chips_drawing(payload)
+        t = Table([[chart, chips]], colWidths=[350, 214])
+        t.setStyle(TableStyle([
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("BOX", (0, 0), (-1, -1), 0.6, BORDER_COLOR),
+            ("BACKGROUND", (0, 0), (-1, -1), BG_LIGHT),
+            ("TOPPADDING", (0, 0), (-1, -1), 4),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            ("LEFTPADDING", (0, 0), (-1, -1), 6),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+        ]))
         return [
-            Paragraph("<b>1. EXPLAINABLE SCORING BREAKDOWN & CORE PILLARS</b>", style_sec),
-            t_scores,
+            Paragraph("<b>1. SCORES &amp; INTEGRITY SNAPSHOT</b>", self.style_sec),
+            t,
         ]
 
     def _build_flags_section(self, payload: RecruiterReportExportPayload) -> List[Any]:
-        """Generate Green Flags vs. Red Flags comparative table."""
-        style_sec = ParagraphStyle("Sec2", parent=self.base_styles["Normal"], fontName="Helvetica-Bold", fontSize=8.5, leading=10.5, textColor=PRIMARY_DARK, spaceBefore=0, spaceAfter=2)
-        style_th = ParagraphStyle("TH2", parent=self.base_styles["Normal"], fontName="Helvetica-Bold", fontSize=7.5, leading=9.5, textColor=colors.white)
-        style_c = ParagraphStyle("C2", parent=self.base_styles["Normal"], fontName="Helvetica", fontSize=7, leading=9, textColor=TEXT_DARK)
-
         fb = payload.feedback
-        green_items = [f"• <b>{s}</b>" for s in (fb.strongest_technical_areas or ["Demonstrated consistent baseline performance."])[:3]]
-        if payload.scores.coding_ability_score >= 80:
-            green_items.append("• <b>High Sandbox Coding Reliability:</b> Passed algorithmic challenges cleanly.")
+        green = [f"• {s}" for s in (fb.strongest_technical_areas or [])[:4]]
+        if payload.scores.coding_ability_score >= 80 and not payload.violation_detected:
+            green.append("• Strong sandbox coding reliability")
+        if not green:
+            green = ["• No standout strengths recorded"]
 
-        red_items = [f"• <b>{w}</b>" for w in (fb.weakest_technical_areas or [])[:2]]
+        red: List[str] = [f"• {w}" for w in (fb.weakest_technical_areas or [])[:3]]
         if fb.missing_role_skills:
-            red_items.append(f"• <b>Role Gaps:</b> {', '.join(fb.missing_role_skills[:2])}")
-        if not red_items:
-            red_items.append("• <b>No Critical Deficits:</b> Baseline technical expectations met.")
+            red.append(f"• Role gaps: {', '.join(fb.missing_role_skills[:2])}")
+        cv_flags = list(payload.cv_summary.observable_flags or [])[:3]
+        vocal_flags = list(payload.vocal_summary.acoustic_flags or [])[:2]
+        for f in cv_flags + vocal_flags:
+            red.append(f"• {f}")
+        if payload.violation_detected:
+            red.insert(0, f"• LETHAL: {payload.violation_type or 'TAB_SWITCHING'}")
+        red = red[:6]
+        if not red:
+            red = ["• No critical red flags"]
 
-        flags_data = [
+        green_style = ParagraphStyle(
+            "GreenCell", parent=self.style_body, textColor=colors.HexColor("#065f46"), leading=9
+        )
+        red_style = ParagraphStyle(
+            "RedCell", parent=self.style_body, textColor=colors.HexColor("#991b1b"), leading=9
+        )
+        data = [
             [
-                Paragraph("<b>GREEN FLAGS (Demonstrated Mastery & Positive Signals)</b>", style_th),
-                Paragraph("<b>RED FLAGS (Identified Gaps, Weaknesses & Risk Areas)</b>", style_th),
+                Paragraph("<b>GREEN FLAGS</b>", self.style_th),
+                Paragraph("<b>RED FLAGS / GAPS / BREACHES</b>", self.style_th),
             ],
             [
-                Paragraph("<br/>".join(green_items), style_c),
-                Paragraph("<br/>".join(red_items), style_c),
+                Paragraph("<br/>".join(green), green_style),
+                Paragraph("<br/>".join(red), red_style),
             ],
         ]
-
-        t_flags = Table(flags_data, colWidths=[282, 282])
-        t_flags.setStyle(TableStyle([
+        t = Table(data, colWidths=[282, 282])
+        t.setStyle(TableStyle([
             ("BACKGROUND", (0, 0), (0, 0), colors.HexColor("#065f46")),
             ("BACKGROUND", (1, 0), (1, 0), colors.HexColor("#991b1b")),
             ("BACKGROUND", (0, 1), (0, 1), BG_STRONG_FIT),
             ("BACKGROUND", (1, 1), (1, 1), BG_NOT_A_FIT),
-            ("BOX", (0, 0), (-1, -1), 0.75, BORDER_COLOR),
-            ("INNERGRID", (0, 0), (-1, -1), 0.5, BORDER_LIGHT),
+            ("BOX", (0, 0), (-1, -1), 0.6, BORDER_COLOR),
+            ("INNERGRID", (0, 0), (-1, -1), 0.4, BORDER_LIGHT),
             ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("TOPPADDING", (0, 0), (-1, -1), 3),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+            ("LEFTPADDING", (0, 0), (-1, -1), 5),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+        ]))
+        return [
+            Paragraph("<b>2. GREEN VS RED SIGNALS</b>", self.style_sec),
+            t,
+        ]
+
+    def _build_metrics_row(self, payload: RecruiterReportExportPayload) -> List[Any]:
+        cs = payload.coding_summary or {}
+        cv = payload.cv_summary
+        vocal = payload.vocal_summary
+        skipped = bool(cs.get("skipped")) or not cs
+
+        if skipped:
+            coding_txt = "Coding skipped / not run"
+        else:
+            coding_txt = (
+                f"{str(cs.get('language', 'py')).upper()} | "
+                f"Public {cs.get('public_tests_passed', 0)}/{cs.get('public_tests_total', 0)} | "
+                f"Hidden {cs.get('hidden_tests_passed', 0)}/{cs.get('hidden_tests_total', 0)} | "
+                f"Score {float(cs.get('overall_coding_score', 0.0)):.0f} | "
+                f"{float(cs.get('execution_time_total_ms', 0.0)):.0f}ms"
+            )
+
+        # Question mark snapshot (avg accuracy of answered questions)
+        q_scores = [
+            float(q.get("accuracy_score", 0) or 0)
+            for q in (payload.questions_summary or [])
+            if q.get("accuracy_score") is not None
+        ]
+        avg_q = sum(q_scores) / len(q_scores) if q_scores else 0.0
+
+        data = [
+            [
+                Paragraph("<b>Metric</b>", self.style_th),
+                Paragraph("<b>Value</b>", self.style_th),
+                Paragraph("<b>Metric</b>", self.style_th),
+                Paragraph("<b>Value</b>", self.style_th),
+            ],
+            [
+                Paragraph("Coding sandbox", self.style_body_bold),
+                Paragraph(coding_txt, self.style_body),
+                Paragraph("Avg Q accuracy", self.style_body_bold),
+                Paragraph(f"{avg_q:.0f}/100 ({len(q_scores)} Qs)", self.style_body),
+            ],
+            [
+                Paragraph("Gaze / Presence", self.style_body_bold),
+                Paragraph(
+                    f"{cv.gaze_stability_ratio:.0f}% gaze · {cv.frame_presence_ratio:.0f}% present",
+                    self.style_body,
+                ),
+                Paragraph("Head / Blink", self.style_body_bold),
+                Paragraph(
+                    f"Pose {cv.head_pose_variance:.0f} · Blink {cv.blink_frequency_cpm:.0f} cpm",
+                    self.style_body,
+                ),
+            ],
+            [
+                Paragraph("Speech WPM / Pause", self.style_body_bold),
+                Paragraph(
+                    f"{vocal.speaking_rate_wpm:.0f} WPM · pause {vocal.pause_duration_ratio:.2f}",
+                    self.style_body,
+                ),
+                Paragraph("Clarity / Energy", self.style_body_bold),
+                Paragraph(
+                    f"Clarity {vocal.speech_clarity_score:.0f} · RMS {vocal.vocal_energy_rms:.3f}",
+                    self.style_body,
+                ),
+            ],
+        ]
+        t = Table(data, colWidths=[100, 182, 100, 182])
+        t.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), PRIMARY_DARK),
+            ("BACKGROUND", (0, 1), (-1, -1), BG_LIGHT),
+            ("BOX", (0, 0), (-1, -1), 0.6, BORDER_COLOR),
+            ("INNERGRID", (0, 0), (-1, -1), 0.4, BORDER_LIGHT),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("TOPPADDING", (0, 0), (-1, -1), 2),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+            ("LEFTPADDING", (0, 0), (-1, -1), 4),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+        ]))
+        return [
+            Paragraph("<b>3. CODING &amp; MULTIMODAL METRICS</b>", self.style_sec),
+            t,
+        ]
+
+    def _build_question_snapshot(self, payload: RecruiterReportExportPayload) -> List[Any]:
+        """Compact Q-by-Q accuracy snapshot useful for HR screening."""
+        questions = list(payload.questions_summary or [])
+        answered = [q for q in questions if q.get("accuracy_score") is not None]
+        total_planned = max(len(questions), len(answered))
+        avg = (
+            sum(float(q.get("accuracy_score", 0) or 0) for q in answered) / len(answered)
+            if answered
+            else 0.0
+        )
+
+        progress = Paragraph(
+            f"<b>Progress:</b> {len(answered)} answered"
+            + (
+                " · session aborted before completion"
+                if payload.violation_detected
+                else f" · avg accuracy {avg:.0f}/100"
+            )
+            + (
+                f" · breach: <b>{payload.violation_type or 'TAB_SWITCHING'}</b>"
+                if payload.violation_detected
+                else ""
+            ),
+            self.style_body,
+        )
+
+        header = [
+            Paragraph("<b>#</b>", self.style_th),
+            Paragraph("<b>Competency / Topic</b>", self.style_th),
+            Paragraph("<b>Stage</b>", self.style_th),
+            Paragraph("<b>Acc</b>", self.style_th),
+            Paragraph("<b>Rel</b>", self.style_th),
+            Paragraph("<b>Depth</b>", self.style_th),
+            Paragraph("<b>Result</b>", self.style_th),
+        ]
+        rows = [header]
+        show = answered[:6] if answered else questions[:6]
+        if not show:
+            rows.append([
+                Paragraph("-", self.style_body),
+                Paragraph("No question evaluations recorded", self.style_body),
+                Paragraph("-", self.style_body),
+                Paragraph("-", self.style_body),
+                Paragraph("-", self.style_body),
+                Paragraph("-", self.style_body),
+                Paragraph("N/A", self.style_body),
+            ])
+        else:
+            for q in show:
+                acc = float(q.get("accuracy_score", 0) or 0)
+                rel = float(q.get("relevance_score", 0) or 0)
+                depth = float(q.get("depth_score", 0) or 0)
+                if payload.violation_detected and acc == 0 and not q.get("transcript"):
+                    result = "Void"
+                elif acc >= 80:
+                    result = "Strong"
+                elif acc >= 60:
+                    result = "OK"
+                elif acc >= 40:
+                    result = "Weak"
+                else:
+                    result = "Fail"
+                topic = (
+                    q.get("competency_area")
+                    or (q.get("question_text") or "")[:42]
+                    or "Technical"
+                )
+                rows.append([
+                    Paragraph(str(int(q.get("question_index", 0)) + 1), self.style_body),
+                    Paragraph(str(topic)[:48], self.style_body),
+                    Paragraph(str(q.get("stage", "-")).replace("_", " ")[:14], self.style_muted),
+                    Paragraph(f"{acc:.0f}", self.style_body_bold),
+                    Paragraph(f"{rel:.0f}", self.style_body),
+                    Paragraph(f"{depth:.0f}", self.style_body),
+                    Paragraph(result, self.style_body_bold),
+                ])
+
+        t = Table(rows, colWidths=[22, 210, 78, 40, 40, 48, 126])
+        t.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), PRIMARY_DARK),
+            ("BACKGROUND", (0, 1), (-1, -1), BG_LIGHT),
+            ("BOX", (0, 0), (-1, -1), 0.6, BORDER_COLOR),
+            ("INNERGRID", (0, 0), (-1, -1), 0.35, BORDER_LIGHT),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("TOPPADDING", (0, 0), (-1, -1), 2),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+            ("LEFTPADDING", (0, 0), (-1, -1), 3),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 3),
+        ]))
+        return [
+            Paragraph("<b>4. QUESTION PERFORMANCE SNAPSHOT</b>", self.style_sec),
+            progress,
+            Spacer(1, 2),
+            t,
+        ]
+
+    def _build_hr_checklist(self, payload: RecruiterReportExportPayload) -> List[Any]:
+        """Scheduling checklist so HR can act from the sheet alone."""
+        fit = self._display_fit_label(payload)
+        action = self._hr_action(payload)
+
+        if payload.violation_detected:
+            checks = [
+                ("Integrity clear?", "NO — lethal breach"),
+                ("Eligible to schedule?", "NO — blacklisted"),
+                ("Re-open assessment?", "NO — void session"),
+                ("HR follow-up", "Log incident · notify hiring manager"),
+            ]
+            panel_note = (
+                "Tab/window switch triggered automatic cancellation. "
+                "Pre-breach answers are informational only and do not override blacklist."
+            )
+        elif payload.scores.fit_status == CandidateFitStatus.STRONG_FIT:
+            checks = [
+                ("Integrity clear?", "YES"),
+                ("Eligible to schedule?", "YES — advance"),
+                ("Panel focus", "System design / role depth"),
+                ("HR follow-up", "Book next round within 3–5 days"),
+            ]
+            panel_note = "Strong composite — prioritize calendar hold for technical panel."
+        elif payload.scores.fit_status == CandidateFitStatus.POTENTIAL_FIT:
+            checks = [
+                ("Integrity clear?", "YES"),
+                ("Eligible to schedule?", "YES — with notes"),
+                ("Panel focus", "Weak dimensions below"),
+                ("HR follow-up", "Share score sheet with interviewer"),
+            ]
+            panel_note = "Borderline-strong — schedule with interviewer brief on gaps."
+        elif payload.scores.fit_status == CandidateFitStatus.NEEDS_GROWTH:
+            checks = [
+                ("Integrity clear?", "Review flags"),
+                ("Eligible to schedule?", "HOLD / junior track only"),
+                ("Panel focus", "Fundamentals + coding"),
+                ("HR follow-up", "Defer or growth-program route"),
+            ]
+            panel_note = "Needs growth — do not fast-track senior loops."
+        else:
+            checks = [
+                ("Integrity clear?", "Review red flags"),
+                ("Eligible to schedule?", "NO — not a fit"),
+                ("Panel focus", "N/A"),
+                ("HR follow-up", "Send polite decline / archive"),
+            ]
+            panel_note = "Composite below bar — reject unless exceptional override documented."
+
+        fb = payload.feedback
+        top_gaps = ", ".join((fb.weakest_technical_areas or fb.missing_role_skills or ["—"])[:3])
+        left_rows = [[Paragraph("<b>HR scheduling checklist</b>", self.style_body_bold)]]
+        for label, value in checks:
+            left_rows.append([
+                Paragraph(f"<b>{label}</b> {value}", self.style_body),
+            ])
+        left = Table(left_rows, colWidths=[280])
+        left.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), BG_CARD),
+            ("BACKGROUND", (0, 1), (-1, -1), BG_LIGHT),
+            ("BOX", (0, 0), (-1, -1), 0.6, BORDER_COLOR),
+            ("INNERGRID", (0, 0), (-1, -1), 0.35, BORDER_LIGHT),
+            ("TOPPADDING", (0, 0), (-1, -1), 3),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+            ("LEFTPADDING", (0, 0), (-1, -1), 5),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+        ]))
+
+        right_body = Paragraph(
+            f"<b>Recommended action</b><br/>{action}<br/><br/>"
+            f"<b>Fit label:</b> {fit}<br/>"
+            f"<b>Priority gaps:</b> {top_gaps}<br/><br/>"
+            f"<font color='#64748b'>{panel_note}</font>",
+            self.style_body,
+        )
+        right = Table([[right_body]], colWidths=[274])
+        right.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, -1), BG_LIGHT),
+            ("BOX", (0, 0), (-1, -1), 0.6, BORDER_COLOR),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("TOPPADDING", (0, 0), (-1, -1), 5),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+            ("LEFTPADDING", (0, 0), (-1, -1), 6),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+        ]))
+
+        row = Table([[left, right]], colWidths=[286, 278])
+        row.setStyle(TableStyle([
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 0),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+        ]))
+        return [
+            Paragraph("<b>5. HR ACTION CHECKLIST</b>", self.style_sec),
+            row,
+        ]
+
+    def _build_verdict_section(self, payload: RecruiterReportExportPayload) -> List[Any]:
+        action = self._hr_action(payload)
+        fit_label = self._display_fit_label(payload)
+        text_col, bg_col = self._get_fit_colors(payload)
+        next_step = "Terminate process; integrity violation logged for recruiter audit."
+        if not payload.violation_detected:
+            recs = payload.feedback.actionable_improvement_recommendations or []
+            next_step = recs[0] if recs else "Review dimension bars and schedule accordingly."
+
+        title = Paragraph(
+            f"<b>HR ACTION: {action}</b>",
+            ParagraphStyle(
+                "VerdictTitle",
+                parent=self.base_styles["Normal"],
+                fontName="Helvetica-Bold",
+                fontSize=9,
+                leading=11,
+                textColor=text_col,
+            ),
+        )
+        detail = Paragraph(
+            f"<b>Fit:</b> {fit_label} &nbsp;|&nbsp; "
+            f"<b>Composite:</b> {payload.scores.overall_composite_score:.1f}/100 &nbsp;|&nbsp; "
+            f"<b>Next:</b> {next_step}",
+            self.style_body,
+        )
+        note = Paragraph(
+            "Explainable model: Tech 35% + Coding 20% + Role Fit 15% + Comm 15% + Behavioral 15%. "
+            "Physical metrics only — no psychological claims. Page 1 of 1.",
+            self.style_muted,
+        )
+        t = Table([[title], [detail], [note]], colWidths=[564])
+        t.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (0, 0), bg_col),
+            ("BACKGROUND", (0, 1), (-1, -1), BG_LIGHT),
+            ("BOX", (0, 0), (-1, -1), 1.0, text_col),
             ("TOPPADDING", (0, 0), (-1, -1), 3),
             ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
             ("LEFTPADDING", (0, 0), (-1, -1), 6),
             ("RIGHTPADDING", (0, 0), (-1, -1), 6),
         ]))
-
         return [
-            Paragraph("<b>2. KEY SIGNALS — GREEN FLAGS & STRENGTHS VS. RED FLAGS & GAPS</b>", style_sec),
-            t_flags,
+            Paragraph("<b>6. RECRUITER VERDICT</b>", self.style_sec),
+            KeepTogether([t]),
         ]
-
-    def _build_proctoring_violations_section(self, payload: RecruiterReportExportPayload) -> List[Any]:
-        """Generate Proctoring Integrity, Behavioral & Acoustic Monitoring checks."""
-        style_sec = ParagraphStyle("Sec3", parent=self.base_styles["Normal"], fontName="Helvetica-Bold", fontSize=8.5, leading=10.5, textColor=PRIMARY_DARK, spaceBefore=0, spaceAfter=2)
-        style_th = ParagraphStyle("TH3", parent=self.base_styles["Normal"], fontName="Helvetica-Bold", fontSize=7.5, leading=9.5, textColor=colors.white)
-        style_c = ParagraphStyle("C3", parent=self.base_styles["Normal"], fontName="Helvetica", fontSize=7, leading=9, textColor=TEXT_DARK)
-        style_cb = ParagraphStyle("CB3", parent=self.base_styles["Normal"], fontName="Helvetica-Bold", fontSize=7, leading=9, textColor=TEXT_DARK)
-        style_cm = ParagraphStyle("CM3", parent=self.base_styles["Normal"], fontName="Helvetica", fontSize=6.5, leading=8.5, textColor=TEXT_MUTED)
-        style_cg = ParagraphStyle("CG3", parent=self.base_styles["Normal"], fontName="Helvetica-Bold", fontSize=7, leading=9, textColor=COLOR_STRONG_FIT)
-        style_cr = ParagraphStyle("CR3", parent=self.base_styles["Normal"], fontName="Helvetica-Bold", fontSize=7, leading=9, textColor=COLOR_NOT_A_FIT)
-
-        cv = payload.cv_summary
-        vocal = payload.vocal_summary
-        cv_flags = cv.observable_flags or []
-        vocal_flags = vocal.acoustic_flags or []
-        total_violations = len(cv_flags) + len(vocal_flags)
-
-        gaze_status = "[PASS] Optimal Tracking" if cv.gaze_stability_ratio >= 60 else "[FLAG] Gaze Variance"
-        presence_status = "[PASS] Face Detected" if cv.frame_presence_ratio >= 50 else "[FLAG] Camera Occlusion"
-        speech_status = "[PASS] Normal Cadence" if 110 <= vocal.speaking_rate_wpm <= 180 else "[NOTE] Cadence Deviation"
-
-        proc_data = [
-            [
-                Paragraph("<b>Integrity Signal</b>", style_th),
-                Paragraph("<b>Monitored Metric</b>", style_th),
-                Paragraph("<b>Observed Value</b>", style_th),
-                Paragraph("<b>Status / Audit Flag</b>", style_th),
-            ],
-            [
-                Paragraph("<b>Visual Gaze Stability</b>", style_cb),
-                Paragraph("Iris Focus / Center Gaze Ratio", style_cm),
-                Paragraph(f"{cv.gaze_stability_ratio:.1f}% on center", style_c),
-                Paragraph(gaze_status, style_cg if "PASS" in gaze_status else style_cr),
-            ],
-            [
-                Paragraph("<b>Video Frame Presence</b>", style_cb),
-                Paragraph("Face Presence in Camera View", style_cm),
-                Paragraph(f"{cv.frame_presence_ratio:.1f}% presence", style_c),
-                Paragraph(presence_status, style_cg if "PASS" in presence_status else style_cr),
-            ],
-            [
-                Paragraph("<b>Speech Rate & Pauses</b>", style_cb),
-                Paragraph("Acoustic WPM & Pause Ratio", style_cm),
-                Paragraph(f"{vocal.speaking_rate_wpm:.1f} WPM, {vocal.pause_duration_ratio:.2f} pause", style_c),
-                Paragraph(speech_status, style_cg if "PASS" in speech_status else style_c),
-            ],
-            [
-                Paragraph("<b>Violations Summary</b>", style_cb),
-                Paragraph("Proctoring & Anomaly Flags Count", style_cm),
-                Paragraph(f"{total_violations} flags detected", style_cb),
-                Paragraph(
-                    "<b>CLEAN: No Integrity Violations</b>" if total_violations == 0 else f"<font color='#991b1b'><b>Flags: {', '.join(cv_flags + vocal_flags)}</b></font>",
-                    style_cg if total_violations == 0 else style_cr,
-                ),
-            ],
-        ]
-
-        t_proc = Table(proc_data, colWidths=[120, 150, 134, 160])
-        t_proc.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, 0), PRIMARY_DARK),
-            ("BOX", (0, 0), (-1, -1), 0.75, BORDER_COLOR),
-            ("INNERGRID", (0, 0), (-1, -1), 0.5, BORDER_LIGHT),
-            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-            ("TOPPADDING", (0, 0), (-1, -1), 2),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
-            ("LEFTPADDING", (0, 0), (-1, -1), 5),
-            ("RIGHTPADDING", (0, 0), (-1, -1), 5),
-        ]))
-
-        return [
-            Paragraph("<b>3. PROCTORING INTEGRITY, BEHAVIORAL & ACOUSTIC MONITORING</b>", style_sec),
-            t_proc,
-        ]
-
-    def _build_benchmarks_section(self, payload: RecruiterReportExportPayload) -> List[Any]:
-        """Generate Sandboxed Coding Benchmarks and Physical Modalities summary."""
-        style_sec = ParagraphStyle("Sec4", parent=self.base_styles["Normal"], fontName="Helvetica-Bold", fontSize=8.5, leading=10.5, textColor=PRIMARY_DARK, spaceBefore=0, spaceAfter=2)
-        style_c = ParagraphStyle("C4", parent=self.base_styles["Normal"], fontName="Helvetica", fontSize=7, leading=9, textColor=TEXT_DARK)
-        style_cb = ParagraphStyle("CB4", parent=self.base_styles["Normal"], fontName="Helvetica-Bold", fontSize=7, leading=9, textColor=TEXT_DARK)
-
-        cs = payload.coding_summary
-        cv = payload.cv_summary
-        vocal = payload.vocal_summary
-
-        if cs and not cs.get("skipped", False):
-            coding_cell = (
-                f"<b>Language:</b> {cs.get('language', 'py').upper()} &nbsp;|&nbsp; "
-                f"<b>Status:</b> {'Compiled Cleanly' if cs.get('compile_success', True) else 'Compile Error'} &nbsp;|&nbsp; "
-                f"<b>Public Tests:</b> {cs.get('public_tests_passed', 0)}/{cs.get('public_tests_total', 0)} &nbsp;|&nbsp; "
-                f"<b>Hidden Tests:</b> {cs.get('hidden_tests_passed', 0)}/{cs.get('hidden_tests_total', 0)} &nbsp;|&nbsp; "
-                f"<b>Time:</b> {cs.get('execution_time_total_ms', 0.0):.1f}ms &nbsp;|&nbsp; "
-                f"<b>Score:</b> {cs.get('overall_coding_score', 0.0):.1f}/100"
-            )
-        else:
-            coding_cell = "<i>Candidate skipped or was not assigned coding sandbox tasks in this session. Coding score: 0.00</i>"
-
-        modal_cell = (
-            f"<b>Head Pose Variance:</b> {cv.head_pose_variance:.1f}% &nbsp;|&nbsp; "
-            f"<b>Blink Rate:</b> {cv.blink_frequency_cpm:.1f} CPM &nbsp;|&nbsp; "
-            f"<b>Speech Clarity:</b> {vocal.speech_clarity_score:.1f}/100 &nbsp;|&nbsp; "
-            f"<b>RMS Energy:</b> {vocal.vocal_energy_rms:.3f} &nbsp;|&nbsp; "
-            f"<b>Pitch Variance:</b> {vocal.pitch_semitone_variance:.2f} semitones"
-        )
-
-        bench_data = [
-            [
-                Paragraph("<b>Coding Assessment:</b>", style_cb),
-                Paragraph(coding_cell, style_c),
-            ],
-            [
-                Paragraph("<b>Physical Metrics:</b>", style_cb),
-                Paragraph(modal_cell, style_c),
-            ],
-        ]
-
-        t_bench = Table(bench_data, colWidths=[110, 454])
-        t_bench.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, -1), BG_LIGHT),
-            ("BOX", (0, 0), (-1, -1), 0.75, BORDER_COLOR),
-            ("INNERGRID", (0, 0), (-1, -1), 0.5, BORDER_LIGHT),
-            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-            ("TOPPADDING", (0, 0), (-1, -1), 2.5),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
-            ("LEFTPADDING", (0, 0), (-1, -1), 5),
-            ("RIGHTPADDING", (0, 0), (-1, -1), 5),
-        ]))
-
-        return [
-            Paragraph("<b>4. SANDBOXED CODING BENCHMARKS & PHYSICAL MODALITIES</b>", style_sec),
-            t_bench,
-        ]
-
-    def _build_verdict_section(self, payload: RecruiterReportExportPayload) -> List[Any]:
-        """Generate Overall Executive Recruiter Verdict and Actionable Next Steps."""
-        style_sec = ParagraphStyle("Sec5", parent=self.base_styles["Normal"], fontName="Helvetica-Bold", fontSize=8.5, leading=10.5, textColor=PRIMARY_DARK, spaceBefore=0, spaceAfter=2)
-        style_c = ParagraphStyle("C5", parent=self.base_styles["Normal"], fontName="Helvetica", fontSize=7, leading=9, textColor=TEXT_DARK)
-        style_cb = ParagraphStyle("CB5", parent=self.base_styles["Normal"], fontName="Helvetica-Bold", fontSize=7.5, leading=9.5, textColor=BRAND_INDIGO)
-        style_cm = ParagraphStyle("CM5", parent=self.base_styles["Normal"], fontName="Helvetica", fontSize=6.5, leading=8.5, textColor=TEXT_MUTED)
-
-        fit_status = payload.scores.fit_status.value
-        fb = payload.feedback
-        recs = fb.actionable_improvement_recommendations or ["Review candidate technical depth in subsequent hiring round."]
-        rec_text = " &nbsp;|&nbsp; ".join([f"<b>{i+1}.</b> {r}" for i, r in enumerate(recs[:2])])
-
-        verdict_data = [
-            [
-                Paragraph(f"<b>FINAL HIRING VERDICT: {fit_status.upper()}</b>", style_cb),
-            ],
-            [
-                Paragraph(f"<b>Actionable Hiring Next Steps:</b> {rec_text}", style_c),
-            ],
-            [
-                Paragraph(
-                    "<i>System Guarantee: 100% explainable scoring. Metrics quantify objective physical and rubric signals only. "
-                    "Recruiter dossier strictly restricted to HR. Page 1 of 1</i>",
-                    style_cm,
-                ),
-            ],
-        ]
-
-        t_verdict = Table(verdict_data, colWidths=[564])
-        t_verdict.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (0, 0), colors.HexColor("#eef2ff")),
-            ("BACKGROUND", (0, 1), (-1, -1), BG_LIGHT),
-            ("BOX", (0, 0), (-1, -1), 0.75, BRAND_INDIGO),
-            ("INNERGRID", (0, 0), (-1, -1), 0.5, BORDER_LIGHT),
-            ("TOPPADDING", (0, 0), (-1, -1), 2),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
-            ("LEFTPADDING", (0, 0), (-1, -1), 6),
-            ("RIGHTPADDING", (0, 0), (-1, -1), 6),
-        ]))
-
-        return [
-            Paragraph("<b>5. OVERALL EXECUTIVE RECRUITER VERDICT & ACTIONABLE NEXT STEPS</b>", style_sec),
-            t_verdict,
-        ]
-
 
 
 pdf_generator_service = PDFReportGenerator()

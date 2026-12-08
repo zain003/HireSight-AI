@@ -273,6 +273,12 @@ class RecruiterReportExportPayload(BaseModel):
     coding_summary: Optional[Dict[str, Any]] = None
     cv_summary: ObservableCVMetrics
     vocal_summary: ObservableVocalMetrics
+    # Integrity / lethal breach (tab switch cancellation)
+    violation_detected: bool = False
+    violation_type: Optional[str] = None
+    violation_reason: Optional[str] = None
+    hiring_recommendation: Optional[str] = None
+    session_status: Optional[str] = None
 
 
 class LiveSTTRequest(BaseModel):

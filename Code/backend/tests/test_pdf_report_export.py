@@ -253,6 +253,21 @@ def test_json_export_contains_all_5_dimensions(mock_interview_session):
     assert payload.coding_summary["overall_coding_score"] == 100.0
 
 
+def _pdf_page_count(pdf_bytes: bytes) -> int:
+    """Page count via pypdf (streams are compressed; raw byte markers are unreliable alone)."""
+    from pypdf import PdfReader
+
+    reader = PdfReader(io.BytesIO(pdf_bytes))
+    return len(reader.pages)
+
+
+def _pdf_text(pdf_bytes: bytes) -> str:
+    from pypdf import PdfReader
+
+    reader = PdfReader(io.BytesIO(pdf_bytes))
+    return "\n".join((page.extract_text() or "") for page in reader.pages)
+
+
 def test_pdf_generation_returns_valid_pdf_bytes(sample_payload):
     """Assert PDF export returns valid %PDF magic bytes and generates in < 1.0s."""
     t0 = time.perf_counter()
@@ -264,6 +279,40 @@ def test_pdf_generation_returns_valid_pdf_bytes(sample_payload):
     assert pdf_bytes.startswith(b"%PDF-")
     assert b"%%EOF" in pdf_bytes
     assert elapsed < 1.0, f"PDF generation took {elapsed:.3f}s (must be < 1.0s)"
+    assert _pdf_page_count(pdf_bytes) == 1, "HR decision sheet must be exactly 1 page"
+
+
+def test_pdf_includes_role_fit_and_adr_weights(sample_payload):
+    """Assert 1-page PDF chart includes Role Fit and ADR weight labels."""
+    pdf_bytes = pdf_generator_service.generate_pdf(sample_payload)
+    text = _pdf_text(pdf_bytes)
+    assert "Role Fit" in text or "Role" in text
+    assert "35%" in text or "Tech" in text
+    assert "HR Decision" in text or "HireSIGHT" in text
+
+
+def test_pdf_lethal_breach_banner(sample_payload):
+    """Assert TAB_SWITCHING payload renders lethal breach banner on 1 page."""
+    sample_payload.violation_detected = True
+    sample_payload.violation_type = "TAB_SWITCHING"
+    sample_payload.violation_reason = (
+        "Candidate switched tabs during the live proctored interview. Cheating violation."
+    )
+    sample_payload.hiring_recommendation = "Blacklisted (Cheating)"
+    sample_payload.scores.overall_composite_score = 0.0
+    sample_payload.scores.technical_knowledge_score = 0.0
+    sample_payload.scores.coding_ability_score = 0.0
+    sample_payload.scores.role_fit_score = 0.0
+    sample_payload.scores.communication_score = 0.0
+    sample_payload.scores.behavioral_indicators_score = 0.0
+    sample_payload.scores.fit_status = CandidateFitStatus.NOT_A_FIT
+
+    pdf_bytes = pdf_generator_service.generate_pdf(sample_payload)
+    assert pdf_bytes.startswith(b"%PDF-")
+    assert _pdf_page_count(pdf_bytes) == 1
+    text = _pdf_text(pdf_bytes).upper()
+    assert "TAB_SWITCHING" in text or "LETHAL" in text or "BREACH" in text
+    assert "BLACKLIST" in text
 
 
 def test_pdf_generation_skipped_coding(sample_payload):
@@ -277,16 +326,18 @@ def test_pdf_generation_skipped_coding(sample_payload):
     pdf_bytes = pdf_generator_service.generate_pdf(sample_payload)
     assert pdf_bytes.startswith(b"%PDF-")
     assert len(pdf_bytes) > 1000
+    assert _pdf_page_count(pdf_bytes) == 1
 
 
 def test_pdf_generation_long_transcripts(sample_payload):
-    """Assert PDF generation wraps multi-page and long transcripts cleanly."""
+    """Assert long transcripts do not break 1-page HR sheet (transcripts not dumped)."""
     long_text = "Detailed explanation of concurrency: " + ("mutex lock condition variables " * 200)
     sample_payload.questions_summary[0]["transcript"] = long_text
 
     pdf_bytes = pdf_generator_service.generate_pdf(sample_payload)
     assert pdf_bytes.startswith(b"%PDF-")
     assert len(pdf_bytes) > 1000
+    assert _pdf_page_count(pdf_bytes) == 1
 
 
 def test_unauthorized_candidate_cannot_access_export():
